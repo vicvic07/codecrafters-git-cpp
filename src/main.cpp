@@ -4,6 +4,8 @@
 #include <string>
 #include <zlib.h>
 #include <cstring>
+#include <openssl/sha.h>
+#include <vector>
 std::string getNextWord(std::string input, int &pos, const char* ch)
 {
     std::string ret;
@@ -21,6 +23,52 @@ std::string getNextWordOppositeMatch(std::string input, int &pos, const char* ch
     while (pos<input.size() && strchr(ch, input[pos]))
         ret+=input[pos++];
     return ret;
+}
+std::string blobFileContents (std::string path)
+{
+    std::string blob_content="";
+    FILE  *f=fopen(path.c_str(), "rb");
+    if (f!=NULL)
+    {
+        fseek (f, 0, SEEK_END);
+        size_t sz=ftell(f);
+        rewind(f);
+        unsigned char *compressed = (unsigned char*)malloc(sz);
+        fread(compressed, 1, sz, f);
+        fclose(f);
+        uLongf dec_sz = sz*10;
+        unsigned char *dec = (unsigned char*)malloc (dec_sz);
+        int ret = uncompress(dec, &dec_sz, compressed, sz);
+        if (ret!=Z_OK)
+        {
+            std::cerr << "Failed to decompress blob\n";
+            free(dec);
+            free(compressed);
+            _exit(EXIT_FAILURE);
+        }
+        std::string contents;
+        for (int i=0;i<dec_sz;i++)
+            contents.append(1, dec[i]);
+        return contents;
+    }
+    else
+    {
+        std::cerr << "Could not open " << path << " !\n";
+        _exit(EXIT_FAILURE);
+    }
+    return blob_content;
+}
+std::string blobFromString (std::string whole_content)
+{
+    int pos=0;
+    /// just to get the blob
+    std::string blob_content=getNextWord(whole_content, pos, " ");
+    /// then I clear it
+    blob_content="";
+    int count=atoi(getNextWordOppositeMatch(whole_content, pos, "1234567890").c_str());
+    for (int i=pos;i<pos+count;i++)
+        blob_content.append(1, whole_content[i]);
+    return blob_content;
 }
 int main(int argc, char *argv[])
 {
@@ -63,40 +111,59 @@ int main(int argc, char *argv[])
     }
     else if (command == "cat-file")
     {
-        FILE  *f=fopen((".git/objects/"+std::string(argv[3]).substr(0, 2)+"/"+std::string(argv[3]).substr(2, (int)std::string(argv[3]).size()-2)).c_str(), "rb");
-        if (f!=NULL)
+        std::string whole_content = blobFileContents(".git/objects/"+std::string(argv[3]).substr(0, 2)+"/"+std::string(argv[3]).substr(2, (int)std::string(argv[3]).size()-2));
+        std::cout << blobFromString(whole_content);
+    }
+    else if (command == "hash-object")
+    {
+        FILE *f;
+        if (f=fopen(argv[3], "r"))
         {
             fseek (f, 0, SEEK_END);
             size_t sz=ftell(f);
             rewind(f);
-            unsigned char *compressed = (unsigned char*)malloc(sz);
-            fread(compressed, 1, sz, f);
+            unsigned char *content = (unsigned char*)malloc(sz);
+            fread (content, 1, sz, f);
             fclose(f);
-            uLongf dec_sz = sz*10;
-            unsigned char *dec = (unsigned char*)malloc (dec_sz);
-            int ret = uncompress(dec, &dec_sz, compressed, sz);
-            if (ret!=Z_OK)
+            unsigned char hsh[SHA_DIGEST_LENGTH];
+            std::string hash_pass=("blob "+std::to_string(sz));
+            hash_pass.append(1, 0x00);
+            hash_pass.append(std::string((char*)content));
+            std::cerr << hash_pass << "\n";
+            SHA1 (reinterpret_cast<const unsigned char*>(hash_pass.data()), hash_pass.size(), hsh);
+            std::stringstream oss;
+            for (int i=0;i<SHA_DIGEST_LENGTH;i++)
             {
-                std::cerr << "Failed to decompress blob\n";
-                free(dec);
-                free(compressed);
+                const unsigned char &ch=hsh[i];
+                oss << std::hex << std::setfill('0') << std::setw(2) << (int)ch;
+            }
+            std::cout << oss.str();
+            std::string hsh_string=oss.str();
+            std::filesystem::create_directory(".git/objects/"+hsh_string.substr(0, 2));
+            std::ofstream g(".git/objects/"+hsh_string.substr(0, 2)+"/"+hsh_string.substr(2, (int)hsh_string.size()-2));
+            if (g.is_open())
+            {
+                std::string file_content="";
+                file_content="blob "+std::to_string(sz);
+                file_content.append(1, 0x00);
+                for (int i=0;i<sz;i++)
+                    file_content.append(1, content[i]);
+                uLongf comp_sz = compressBound(file_content.size());
+                unsigned char *comp=(unsigned char*)malloc(comp_sz);
+                int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(file_content.c_str()), file_content.size());
+                g.write((char*)comp, comp_sz);
+            }
+            else
+            {
+                std::cerr << "Couldn't open/create " << ".git/objects/"+hsh_string.substr(0, 2)+"/"+hsh_string.substr(2, (int)hsh_string.size()-2) << "\n";
                 return EXIT_FAILURE;
             }
-            std::string contents;
-            for (int i=0;i<dec_sz;i++)
-                contents.append(1, dec[i]);
-            int pos=0;
-            /// just to get the blob
-            std::string blob_content=getNextWord(contents, pos, " ");
-            /// then I clear it
-            blob_content="";
-            int count=atoi(getNextWordOppositeMatch(contents, pos, "1234567890").c_str());
-            for (int i=pos;i<pos+count;i++)
-                blob_content.append(1, contents[i]);
-            std::cout << blob_content;
         }
         else
-            std::cerr << "Could not open " << ".git/objects/"+std::string(argv[3]).substr(0, 2)+"/"+std::string(argv[3]).substr(2, (int)std::string(argv[3]).size()-2) << "\n";
+        {
+            std::cerr << "Failed to open hash object file.\n";
+            return EXIT_FAILURE;
+        }
     }
     else {
         std::cerr << "Unknown command " << command << '\n';
