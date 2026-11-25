@@ -6,6 +6,9 @@
 #include <cstring>
 #include <openssl/sha.h>
 #include <vector>
+#include <algorithm>
+const char* pwd="PWD";
+const char* wd=getenv(pwd);
 std::string getNextWord(std::string input, int &pos, const char* ch)
 {
     std::string ret;
@@ -36,7 +39,7 @@ std::string blobFileContents (std::string path)
         unsigned char *compressed = (unsigned char*)malloc(sz);
         fread(compressed, 1, sz, f);
         fclose(f);
-        uLongf dec_sz = sz*10;
+        uLongf dec_sz = sz*20;
         unsigned char *dec = (unsigned char*)malloc (dec_sz);
         int ret = uncompress(dec, &dec_sz, compressed, sz);
         if (ret!=Z_OK)
@@ -69,6 +72,76 @@ std::string blobFromString (std::string whole_content)
     for (int i=pos;i<pos+count;i++)
         blob_content.append(1, whole_content[i]);
     return blob_content;
+}
+std::string getMode(std::filesystem::directory_entry file)
+{
+    int code=0;
+    if (file.is_symlink())
+        code=120000;
+    else if (file.is_directory())
+        code=40000;
+    else if (file.is_regular_file())
+        code=100644;
+    else
+        code=100755;
+    return std::to_string(code);
+}
+std::string blobHash (std::filesystem::directory_entry file)
+{
+    FILE *f=fopen(file.path().string().c_str(), "r");
+    if (f==NULL)
+    {
+        std::cerr << "Failed to open blob file";
+        _exit(EXIT_FAILURE);
+    }
+    fseek(f, 0, SEEK_END);
+    size_t sz=ftell(f);
+    char* content=(char*)malloc(sz);
+    fread(content, 1, sz, f);
+    fclose(f);
+    std::string blob="blob "+std::to_string(sz);
+    blob.append(1, 0x00);
+    blob.append(std::string(content));
+    unsigned char hsh[SHA_DIGEST_LENGTH];
+    SHA1(reinterpret_cast<const unsigned char*>(blob.data()), blob.size(), hsh);
+    std::string ret="";
+    for (int i=0;i<SHA_DIGEST_LENGTH;i++)
+        ret.append(1, (char)hsh[i]);
+    return ret;
+}
+std::string treeHash (std::string dir)
+{
+    std::string to_hash="tree ";
+    long long sz=0;
+    std::vector<std::vector<std::string>> files;
+    for (const auto& file : std::filesystem::directory_iterator(dir))
+    {
+        std::string code=getMode(file);
+        std::string hsh="";
+        std::string file_name=file.path().string().substr(dir.size()+1, (int)file.path().string().size()-dir.size()-1);
+        if (code=="100644")
+            hsh=blobHash(file);
+        else if (code=="40000")
+            hsh=treeHash(file.path().string());
+        sz+=22+file_name.size()+code.size();
+        files.push_back({code, file_name, hsh});
+    }
+    std::string content = "tree "+std::to_string(sz);
+    content.append(1, 0x00);
+    for (const auto& data : files)
+    {
+        content.append(data[0]);
+        content.append(1, ' ');
+        content.append(data[1]);
+        content.append(1, 0x00);
+        content.append(data[2]);
+    }
+    unsigned char hsh[SHA_DIGEST_LENGTH];
+    SHA1(reinterpret_cast<const unsigned char*>(content.data()), content.size(), hsh);
+    std::string ret="";
+    for (int i=0;i<SHA_DIGEST_LENGTH;i++)
+        ret.append(1, hsh[i]);
+    return content;
 }
 int main(int argc, char *argv[])
 {
@@ -163,6 +236,42 @@ int main(int argc, char *argv[])
         {
             std::cerr << "Failed to open hash object file.\n";
             return EXIT_FAILURE;
+        }
+    }
+    else if (command == "ls-tree")
+    {
+        bool only_name=0;
+        if (argc>=2 && strcmp(argv[1], "--name-only"))
+            only_name=1;
+        std::vector<std::vector<std::string>> files;
+        for (const auto& file : std::filesystem::directory_iterator(wd))
+        {
+            std::cerr << file.path().string() << "\n";
+            std::string file_name=file.path().string().substr(strlen(wd)+1, (int)file.path().string().size()-strlen(wd)-1);
+            std::cerr << file_name << "\n";
+            if (file_name==".git")
+                continue;
+            std::string code=getMode(file);
+            std::string hash="";
+            if (code=="40000")
+                hash=treeHash(file.path().string());
+            else if (code=="100644")
+                hash=blobHash(file);
+            files.push_back({code, file_name, hash});
+        }
+        std::sort(files.begin(), files.end(), [&] (std::vector<std::string> a, std::vector<std::string> b)
+        {
+            if (a[1]!=b[1])
+                return a[1]<b[1];
+            else
+                return a[0]<b[0];
+        });
+        for (const auto& data : files)
+        {
+            if (only_name)
+                std::cout << data[1] << "\n";
+            else
+                std::cout << data[0] << " " << data[1] << " " << data[2] << "\n";
         }
     }
     else {
