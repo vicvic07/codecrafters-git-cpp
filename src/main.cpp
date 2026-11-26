@@ -88,7 +88,8 @@ std::string getMode(std::filesystem::directory_entry file)
 }
 std::string blobHash (std::filesystem::directory_entry file)
 {
-    FILE *f=fopen(file.path().string().c_str(), "r");
+    std::cerr << file.path().string() << "\n";
+    FILE *f=fopen(file.path().string().c_str(), "rb");
     if (f==NULL)
     {
         std::cerr << "Failed to open blob file";
@@ -102,7 +103,8 @@ std::string blobHash (std::filesystem::directory_entry file)
     fclose(f);
     std::string blob="blob "+std::to_string(sz);
     blob.append(1, 0x00);
-    blob.append(std::string(content));
+    for (int i=0;i<sz;i++)
+        blob.append(1, content[i]);
     unsigned char hsh[SHA_DIGEST_LENGTH];
     SHA1(reinterpret_cast<const unsigned char*>(blob.data()), blob.size(), hsh);
     std::string ret="";
@@ -125,7 +127,7 @@ std::string treeHash (std::string dir)
             int cnt=0;
             for (const auto& entry : std::filesystem::directory_iterator(file))
                 ++cnt;
-            if (cnt==0)
+            if (!cnt)
                 continue;
         }
         else
@@ -148,7 +150,6 @@ std::string treeHash (std::string dir)
         content.append(data[1]);
         content.append(1, 0x00);
         content.append(data[2]);
-        std::cerr << data[0] << " " << data[1] << data[2] << "\n";
     }
     unsigned char hsh[SHA_DIGEST_LENGTH];
     SHA1(reinterpret_cast<const unsigned char*>(content.data()), content.size(), hsh);
