@@ -88,7 +88,6 @@ std::string getMode(std::filesystem::directory_entry file)
 }
 std::string blobHash (std::filesystem::directory_entry file)
 {
-    std::cerr << file.path().string() << "\n";
     FILE *f=fopen(file.path().string().c_str(), "rb");
     if (f==NULL)
     {
@@ -181,6 +180,46 @@ std::vector<std::vector<std::string>> getTree ()
         return a[0]<b[0];
     });
     return files;
+}
+std::string writeTree ()
+{
+    auto tree = getTree();
+    std::string content="";
+    for (const auto& file : tree)
+    {
+        content.append(file[0]);
+        content.append(" "+file[1]);
+        content.append(1, 0x00);
+        content.append(file[2]);
+    }
+    int sz=content.size();
+    std::string tree_content="tree "+std::to_string(sz);
+    tree_content.append(1, 0x00);
+    tree_content.append(content);
+    unsigned char hsh[SHA_DIGEST_LENGTH];
+    SHA1(reinterpret_cast<const unsigned char*>(tree_content.data()), tree_content.size(), hsh);
+    std::stringstream oss;
+    for (int i=0;i<20;i++)
+    {
+        const unsigned char &ch=hsh[i];
+        oss << std::hex << std::setfill('0') << std::setw(2) << (int)ch;
+    }
+    std::string hsh_string=oss.str();
+    std::filesystem::create_directory(".git/objects/"+hsh_string.substr(0, 2));
+    std::ofstream g(".git/objects/"+hsh_string.substr(0, 2)+"/"+hsh_string.substr(2, (int)hsh_string.size()-2));
+    if (g.is_open())
+    {
+        uLongf comp_sz = compressBound(tree_content.size());
+        Bytef *comp=(Bytef*)malloc(comp_sz);
+        int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(tree_content.data()), tree_content.size());
+        g.write((char*)comp, comp_sz);
+    }
+    else
+    {
+        std::cerr << "Can't write tree because file won't open/create";
+        _exit(EXIT_FAILURE);
+    }
+    return hsh_string;
 }
 int main(int argc, char *argv[])
 {
@@ -292,43 +331,64 @@ int main(int argc, char *argv[])
     }
     else if (command=="write-tree")
     {
-        auto tree = getTree();
-        std::string content="";
-        for (const auto& file : tree)
+        std::string tree_hash = writeTree();
+        std::cout << tree_hash << "\n";
+    }
+    else if (command == "commit-tree")
+    {
+        std::string commit_msg, tree_sha=argv[2], commit_sha, email="gigel67@yahoo.com", name="gigel67", time_since_epoch="67676767", offset="+0300";
+        bool is_child=0;
+        for (int i=2;i<argc;i++)
         {
-            content.append(file[0]);
-            content.append(" "+file[1]);
-            content.append(1, 0x00);
-            content.append(file[2]);
+            if (strcmp(argv[i], "-p")==0)
+                commit_sha=argv[i+1], is_child=1;
+            else if (strcmp(argv[i], "-m")==0)
+                commit_msg=argv[i+1];
         }
-        int sz=content.size();
-        std::string tree_content="tree "+std::to_string(sz);
-        tree_content.append(1, 0x00);
-        tree_content.append(content);
+        std::string tree_hash = writeTree();
+        std::string commit_content="commit ";
+        std::string body="tree ";
+        body.append(tree_hash);
+        body.append(1, '\n');
+        if (is_child)
+            body.append("parent "+commit_sha+"\n");
+        else
+            body.append("parent "+tree_hash+"\n");
+        body.append("author "+name+"<"+email+"> "+time_since_epoch+" "+offset+"\n");
+        body.append("committer "+name+"<"+email+"> "+time_since_epoch+" "+offset+"\n\n");
+        body.append(commit_msg+"\n");
+        commit_content.append(std::to_string(body.size()));
+        commit_content.append(1, 0x00);
+        commit_content.append(body);
         unsigned char hsh[SHA_DIGEST_LENGTH];
-        SHA1(reinterpret_cast<const unsigned char*>(tree_content.data()), tree_content.size(), hsh);
+        SHA1(reinterpret_cast<const unsigned char*>(commit_content.data()), commit_content.size(), hsh);
         std::stringstream oss;
-        for (int i=0;i<20;i++)
+        for (int i=0;i<SHA_DIGEST_LENGTH;i++)
         {
             const unsigned char &ch=hsh[i];
             oss << std::hex << std::setfill('0') << std::setw(2) << (int)ch;
         }
-        std::string hsh_string=oss.str();
-        std::cout << hsh_string << "\n";
-        std::filesystem::create_directory(".git/objects/"+hsh_string.substr(0, 2));
-        std::ofstream g(".git/objects/"+hsh_string.substr(0, 2)+"/"+hsh_string.substr(2, (int)hsh_string.size()-2));
-        if (g.is_open())
+        std::cout << oss.str();
+        std::string commit_hash=oss.str();
+        std::filesystem::create_directory(".git/objects/"+commit_hash.substr(0, 2));
+        FILE *f=fopen((".git/objects/"+commit_hash.substr(0, 2)+"/"+commit_hash.substr(2, (int)commit_hash.size()-2)).c_str(), "w");
+        if (f==NULL)
         {
-            uLongf comp_sz = compressBound(tree_content.size());
-            Bytef *comp=(Bytef*)malloc(comp_sz);
-            int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(tree_content.data()), tree_content.size());
-            g.write((char*)comp, comp_sz);
-        }
-        else
-        {
-            std::cerr << "Can't write tree because file won't open/create";
+            std::cerr << "Couldn't create commit object for hash: " << commit_hash << "\n";
+            fclose(f);
             return EXIT_FAILURE;
         }
+        uLongf comp_sz=compressBound(commit_content.size());
+        Bytef *comp=(Bytef*)malloc(comp_sz);
+        int ret=compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(commit_content.data()), commit_content.size());
+        if (ret!=Z_OK)
+        {
+            std::cerr << "Compression failed for commit with hash: " << commit_hash << "\n";
+            free(comp);
+            return EXIT_FAILURE;
+        }
+        fwrite(comp, 1, comp_sz, f);
+        fclose(f);
     }
     else {
         std::cerr << "Unknown command " << command << '\n';
