@@ -120,7 +120,14 @@ std::string treeHash (std::string dir)
         std::string hsh="";
         std::string file_name=file.path().string().substr(dir.size()+1, (int)file.path().string().size()-dir.size()-1);
         if (code=="40000")
+        {
             hsh=treeHash(file.path().string());
+            int cnt=0;
+            for (const auto& entry : std::filesystem::directory_iterator(file))
+                ++cnt;
+            if (cnt==0)
+                continue;
+        }
         else
             hsh=blobHash(file);
         sz+=22+file_name.size()+code.size();
@@ -141,6 +148,7 @@ std::string treeHash (std::string dir)
         content.append(data[1]);
         content.append(1, 0x00);
         content.append(data[2]);
+        std::cerr << data[0] << " " << data[1] << data[2] << "\n";
     }
     unsigned char hsh[SHA_DIGEST_LENGTH];
     SHA1(reinterpret_cast<const unsigned char*>(content.data()), content.size(), hsh);
@@ -169,8 +177,7 @@ std::vector<std::vector<std::string>> getTree ()
     {
         if (a[1]!=b[1])
             return a[1]<b[1];
-        else
-            return a[0]<b[0];
+        return a[0]<b[0];
     });
     return files;
 }
@@ -312,8 +319,8 @@ int main(int argc, char *argv[])
         if (g.is_open())
         {
             uLongf comp_sz = compressBound(tree_content.size());
-            unsigned char *comp=(unsigned char*)malloc(comp_sz);
-            int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(tree_content.c_str()), tree_content.size());
+            Bytef *comp=(Bytef*)malloc(comp_sz);
+            int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(tree_content.data()), tree_content.size());
             g.write((char*)comp, comp_sz);
         }
         else
