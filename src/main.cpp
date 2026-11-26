@@ -97,6 +97,7 @@ std::string blobHash (std::filesystem::directory_entry file)
     fseek(f, 0, SEEK_END);
     size_t sz=ftell(f);
     char* content=(char*)malloc(sz);
+    rewind(f);
     fread(content, 1, sz, f);
     fclose(f);
     std::string blob="blob "+std::to_string(sz);
@@ -111,7 +112,6 @@ std::string blobHash (std::filesystem::directory_entry file)
 }
 std::string treeHash (std::string dir)
 {
-    std::string to_hash="tree ";
     long long sz=0;
     std::vector<std::vector<std::string>> files;
     for (const auto& file : std::filesystem::directory_iterator(dir))
@@ -119,13 +119,19 @@ std::string treeHash (std::string dir)
         std::string code=getMode(file);
         std::string hsh="";
         std::string file_name=file.path().string().substr(dir.size()+1, (int)file.path().string().size()-dir.size()-1);
-        if (code=="100644")
-            hsh=blobHash(file);
-        else if (code=="40000")
+        if (code=="40000")
             hsh=treeHash(file.path().string());
+        else
+            hsh=blobHash(file);
         sz+=22+file_name.size()+code.size();
         files.push_back({code, file_name, hsh});
     }
+    std::sort (files.begin(), files.end(), [&](std::vector<std::string> a, std::vector<std::string> b)
+    {
+        if (a[1]!=b[1])
+            return a[1]<b[1];
+        return a[0]<b[0];
+    });
     std::string content = "tree "+std::to_string(sz);
     content.append(1, 0x00);
     for (const auto& data : files)
@@ -141,7 +147,32 @@ std::string treeHash (std::string dir)
     std::string ret="";
     for (int i=0;i<SHA_DIGEST_LENGTH;i++)
         ret.append(1, hsh[i]);
-    return content;
+    return ret;
+}
+std::vector<std::vector<std::string>> getTree ()
+{
+    std::vector<std::vector<std::string>> files;
+    for (const auto& file : std::filesystem::directory_iterator(wd))
+    {
+        std::string file_name=file.path().string().substr(strlen(wd)+1, (int)file.path().string().size()-strlen(wd)-1);
+        if (file_name==".git")
+            continue;
+        std::string code=getMode(file);
+        std::string hash="";
+        if (code=="40000")
+            hash=treeHash(file.path().string());
+        else
+            hash=blobHash(file);
+        files.push_back({code, file_name, hash});
+    }
+    std::sort(files.begin(), files.end(), [&] (std::vector<std::string> a, std::vector<std::string> b)
+    {
+        if (a[1]!=b[1])
+            return a[1]<b[1];
+        else
+            return a[0]<b[0];
+    });
+    return files;
 }
 int main(int argc, char *argv[])
 {
@@ -152,7 +183,6 @@ int main(int argc, char *argv[])
     // You can use print statements as follows for debugging, they'll be visible when running tests.
     std::cerr << "Logs from your program will appear here!\n";
 
-    // TODO: Uncomment the code below to pass the first stage
 
     if (argc < 2) {
         std::cerr << "No command provided.\n";
@@ -243,35 +273,53 @@ int main(int argc, char *argv[])
         bool only_name=0;
         if (argc>=2 && strcmp(argv[1], "--name-only"))
             only_name=1;
-        std::vector<std::vector<std::string>> files;
-        for (const auto& file : std::filesystem::directory_iterator(wd))
-        {
-            std::cerr << file.path().string() << "\n";
-            std::string file_name=file.path().string().substr(strlen(wd)+1, (int)file.path().string().size()-strlen(wd)-1);
-            std::cerr << file_name << "\n";
-            if (file_name==".git")
-                continue;
-            std::string code=getMode(file);
-            std::string hash="";
-            if (code=="40000")
-                hash=treeHash(file.path().string());
-            else if (code=="100644")
-                hash=blobHash(file);
-            files.push_back({code, file_name, hash});
-        }
-        std::sort(files.begin(), files.end(), [&] (std::vector<std::string> a, std::vector<std::string> b)
-        {
-            if (a[1]!=b[1])
-                return a[1]<b[1];
-            else
-                return a[0]<b[0];
-        });
-        for (const auto& data : files)
+        auto tree = getTree();
+        for (const auto& file : tree)
         {
             if (only_name)
-                std::cout << data[1] << "\n";
+                std::cout << file[1] << "\n";
             else
-                std::cout << data[0] << " " << data[1] << " " << data[2] << "\n";
+                std::cout << file[0] << " " << file[1] << " " << file[2] << "\n";
+        }
+    }
+    else if (command=="write-tree")
+    {
+        auto tree = getTree();
+        std::string content="";
+        for (const auto& file : tree)
+        {
+            content.append(file[0]);
+            content.append(" "+file[1]);
+            content.append(1, 0x00);
+            content.append(file[2]);
+        }
+        int sz=content.size();
+        std::string tree_content="tree "+std::to_string(sz);
+        tree_content.append(1, 0x00);
+        tree_content.append(content);
+        unsigned char hsh[SHA_DIGEST_LENGTH];
+        SHA1(reinterpret_cast<const unsigned char*>(tree_content.data()), tree_content.size(), hsh);
+        std::stringstream oss;
+        for (int i=0;i<20;i++)
+        {
+            const unsigned char &ch=hsh[i];
+            oss << std::hex << std::setfill('0') << std::setw(2) << (int)ch;
+        }
+        std::string hsh_string=oss.str();
+        std::cout << hsh_string << "\n";
+        std::filesystem::create_directory(".git/objects/"+hsh_string.substr(0, 2));
+        std::ofstream g(".git/objects/"+hsh_string.substr(0, 2)+"/"+hsh_string.substr(2, (int)hsh_string.size()-2));
+        if (g.is_open())
+        {
+            uLongf comp_sz = compressBound(tree_content.size());
+            unsigned char *comp=(unsigned char*)malloc(comp_sz);
+            int ret = compress(comp, &comp_sz, reinterpret_cast<const Bytef*>(tree_content.c_str()), tree_content.size());
+            g.write((char*)comp, comp_sz);
+        }
+        else
+        {
+            std::cerr << "Can't write tree because file won't open/create";
+            return EXIT_FAILURE;
         }
     }
     else {
